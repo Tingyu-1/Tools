@@ -1,0 +1,4 @@
+(node:35796) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///D:/AI_Test/Tools/server.js is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to D:\AI_Test\Tools\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)

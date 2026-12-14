@@ -1,9 +1,8 @@
-import logoImage from '@/assets/images/logo.png';
-import loginImage from '@/assets/images/account-logo.png';
+import toolsLogo from '@/assets/icons/tools-logo.svg';
 
 export const websiteConfig = Object.freeze({
-  title: 'NaiveUiAdmin',
-  logo: logoImage,
-  loginImage: loginImage,
-  loginDesc: 'Naive Ui Admin 中后台前端/设计解决方案',
+  title: 'Tools 工作台',
+  logo: toolsLogo,
+  loginImage: toolsLogo,
+  loginDesc: '本地研发工具工作台',
 });

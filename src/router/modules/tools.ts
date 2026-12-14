@@ -1,5 +1,5 @@
 import { RouteRecordRaw } from 'vue-router';
-import { PhoneOutlined, VideoCameraOutlined } from '@vicons/antd';
+import { CloudUploadOutlined, PhoneOutlined, VideoCameraOutlined } from '@vicons/antd';
 import { Layout } from '@/router/constant';
 import { renderIcon } from '@/utils/index';
 
@@ -31,6 +31,21 @@ const routes: Array<RouteRecordRaw> = [
         name: 'VideoToolsReader',
         meta: { title: '视频读取' },
         component: () => import('@/views/tools/video/reader.vue'),
+      },
+    ],
+  },
+  {
+    path: '/backup-tools',
+    name: 'BackupTools',
+    redirect: '/backup-tools/restore',
+    component: Layout,
+    meta: { title: '备份与恢复', icon: renderIcon(CloudUploadOutlined), sort: 3 },
+    children: [
+      {
+        path: 'restore',
+        name: 'BackupToolsRestore',
+        meta: { title: '备份与恢复' },
+        component: () => import('@/views/tools/backup/restore.vue'),
       },
     ],
   },

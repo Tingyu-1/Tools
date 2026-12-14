@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { readFile, readdir, stat, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, readdir, stat, writeFile, mkdir, rename, unlink } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { join, dirname, extname, resolve, basename, isAbsolute, sep } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -7,17 +7,76 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 const exec = promisify(execFile), root = dirname(fileURLToPath(import.meta.url)), port = Number(process.env.PORT || 5174), host = '127.0.0.1', adb = process.env.ADB_PATH || 'adb';
 const settingsFile = join(root, 'adb-settings.json');
-const defaults = { adbPath: adb, outputFolder: join(root, 'output'), recordingFolder: '', logFolder: '', screenshotFolder: '', noteFile: join(root, 'documents', '备忘模板.md'), recordingLimit: 180, openLogFolder: true, confirmFastboot: true };
+const backupFolder = resolve('D:/AI_Test/Tools/output/backup');
+const phoneBackupFolder = '/sdcard/MIUI/backup/AllBackup';
+const defaults = { adbPath: adb, outputFolder: join(root, 'output'), recordingFolder: join(root, 'output', 'recordings'), logFolder: join(root, 'output', 'logs'), screenshotFolder: join(root, 'output', 'screenshots'), noteFile: join(root, 'documents', '备忘模板.md'), recordingLimit: 180, openLogFolder: true, confirmFastboot: true };
 let settings = { ...defaults };
 try { settings = { ...defaults, ...JSON.parse(await readFile(settingsFile, 'utf8')) }; } catch (error) { if (error.code !== 'ENOENT') console.error('Unable to load ADB settings:', error.message); }
+for (const key of ['recordingFolder', 'logFolder', 'screenshotFolder', 'noteFile']) if (!settings[key]) settings[key] = defaults[key];
 const recordingProcesses = new Map();
-const json = (r, s, v) => { r.writeHead(s, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); r.end(JSON.stringify(v)); };
+const json = (r, s, v) => {
+  if (r.destroyed || r.writableEnded) return;
+  r.writeHead(s, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  r.end(JSON.stringify(v));
+};
 async function body(q) { let s = ''; for await (const c of q) s += c; return s ? JSON.parse(s) : {}; }
 async function run(a, t = 30000) { try { const r = await exec(adb, a, { encoding: 'utf8', timeout: t, maxBuffer: 20e6, windowsHide: true }); return { ok: true, stdout: r.stdout, stderr: r.stderr }; } catch (e) { return { ok: false, stdout: e.stdout || '', stderr: e.stderr || e.message }; } }
 function args(s, a) { if (!/[\w.:-]+$/.test(s || '')) throw Error('无效设备'); return ['-s', s, ...a]; }
 async function devices() { const r = await run(['devices', '-l']); return { ...r, devices: (r.stdout || '').split(/\r?\n/).slice(1).filter(Boolean).map(x => { const p = x.trim().split(/\s+/); const m = Object.fromEntries(p.slice(2).map(v => { const i = v.indexOf(':'); return i > 0 ? [v.slice(0, i), v.slice(i + 1)] : [v, '']; })); return { serial: p[0], state: p[1] || 'unknown', model: m.model || '未知型号', product: m.product || '' }; }) }; }
+function backupName(value) { const name = basename(String(value || '')); if (!/^[\w .()\-\u4e00-\u9fff]+\.zip$/i.test(name)) throw Error('备份文件名无效'); return name; }
+async function listBackups() { await mkdir(backupFolder, { recursive: true }); const entries = await readdir(backupFolder, { withFileTypes: true }); const files = []; for (const entry of entries) { if (!entry.isFile() || extname(entry.name).toLowerCase() !== '.zip') continue; const file = join(backupFolder, entry.name), info = await stat(file); files.push({ name: entry.name, size: info.size, modified: info.mtimeMs }); } return files.sort((a, b) => b.modified - a.modified); }
+async function remoteBackups(serial) { const result = await run(args(serial, ['shell', 'ls', '-t', phoneBackupFolder + '/*.zip']), 20000); const files = (result.stdout || '').split(/\r?\n/).map(line => line.trim()).filter(line => /\.zip$/i.test(line)).map(file => ({ name: basename(file), path: file })); return { ok: result.ok || files.length > 0, files, error: files.length ? '' : result.stderr }; }
 async function send(req, res) {
 const b = await body(req), s = b.serial;
+  if (req.url === '/api/backups') {
+    const local = await listBackups();
+    const remote = s ? await remoteBackups(s) : { ok: false, files: [] };
+    return json(res, 200, { ok: true, folder: backupFolder, files: local, remote });
+  }
+  if (req.url === '/api/settings-launch') return json(res, 200, await run(args(s, ['shell', 'am', 'start', '-a', 'android.settings.SETTINGS'])));
+  if (req.url === '/api/backup/save') {
+    const remote = await remoteBackups(s);
+    if (!remote.files.length) return json(res, 200, { ok: false, error: '手机备份目录中没有 ZIP 文件' });
+    await mkdir(backupFolder, { recursive: true });
+    const requestedName = b.name ? backupName(b.name) : '';
+    const selected = requestedName ? remote.files.find(file => file.name === requestedName) : remote.files[0];
+    if (!selected) return json(res, 404, { ok: false, error: '手机备份文件不存在' });
+    const source = selected.path;
+    const target = join(backupFolder, selected.name);
+    const result = await run(args(s, ['pull', source, target]), 180000);
+    return json(res, 200, { ...result, file: result.ok ? target : '', source });
+  }
+  if (req.url === '/api/backup/rename') {
+    const oldName = backupName(b.oldName), newName = backupName(b.newName);
+    if (oldName === newName) return json(res, 200, { ok: true, file: join(backupFolder, oldName) });
+    await mkdir(backupFolder, { recursive: true });
+    const source = join(backupFolder, oldName), target = join(backupFolder, newName);
+    if (!(await stat(source)).isFile()) return json(res, 404, { ok: false, error: '源备份文件不存在' });
+    try { await stat(target); return json(res, 409, { ok: false, error: '目标文件名已存在，未覆盖' }); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    await rename(source, target);
+    return json(res, 200, { ok: true, file: join(backupFolder, newName) });
+  }
+  if (req.url === '/api/backup/delete') {
+    const name = backupName(b.name);
+    await unlink(join(backupFolder, name));
+    return json(res, 200, { ok: true, file: join(backupFolder, name) });
+  }
+  if (req.url === '/api/backup/phone-delete') {
+    const name = backupName(b.name);
+    const result = await run(args(s, ['shell', 'rm', '-f', phoneBackupFolder + '/' + name]), 30000);
+    return json(res, 200, result);
+  }
+  if (req.url === '/api/backup/import') {
+    const name = backupName(b.name), local = join(backupFolder, name), remote = phoneBackupFolder + '/' + name;
+    const info = await stat(local);
+    if (!info.isFile()) throw Error('本地备份不存在');
+    const exists = await run(args(s, ['shell', 'test', '-e', remote]), 10000);
+    if (exists.ok) return json(res, 200, { ok: false, error: '手机上已存在同名备份，未覆盖' });
+    const directory = await run(args(s, ['shell', 'mkdir', '-p', phoneBackupFolder]));
+    if (!directory.ok) return json(res, 200, directory);
+    return json(res, 200, { ...await run(args(s, ['push', local, remote]), 180000), file: local, remote });
+  }
   if (req.url === '/api/adb-settings') {
     const next = { ...settings };
     for (const key of ['adbPath', 'outputFolder', 'recordingFolder', 'logFolder', 'screenshotFolder', 'noteFile']) {
@@ -47,9 +106,11 @@ const b = await body(req), s = b.serial;
   }
   if (req.url === '/api/media-action') {
     const file = resolve(String(b.file || ''));
-    const outputRoot = resolve(root, 'output');
+    const allowedRoots = [root + sep + 'output', settings.outputFolder, settings.recordingFolder, settings.logFolder, settings.screenshotFolder]
+      .filter(Boolean)
+      .map(path => resolve(path));
     const ext = extname(file).toLowerCase();
-    if (!file.startsWith(outputRoot) || !['.mp4', '.webm', '.mov', '.mkv', '.avi', '.png', '.jpg', '.jpeg'].includes(ext)) return json(res, 400, { ok: false, error: '媒体路径无效' });
+    if (!allowedRoots.some(path => file === path || file.startsWith(path + sep)) || !['.mp4', '.webm', '.mov', '.mkv', '.avi', '.png', '.jpg', '.jpeg'].includes(ext)) return json(res, 400, { ok: false, error: '媒体路径无效' });
     try {
       if (!(await stat(file)).isFile()) return json(res, 404, { ok: false, error: `文件不存在：${file}` });
       if (b.action === 'open-folder') await execFile('powershell.exe', ['-NoProfile', '-Command', `Start-Process explorer.exe -ArgumentList '/select,${file.replaceAll("'", "''")}'`], { windowsHide: true });
@@ -63,7 +124,17 @@ const b = await body(req), s = b.serial;
       return json(res, 200, { ok: true });
     } catch (e) { return json(res, 200, { ok: false, error: e.message }); }
   }
-  if (req.url === '/api/info') { const r = await run(args(s, ['shell', 'getprop'])); const p = k => r.stdout.match(new RegExp('\\[' + k.replaceAll('.', '\\.') + '\\]: \\[(.*?)\\]'))?.[1] || ''; const h = await run(args(s, ['shell', 'dumpsys', 'package', 'com.miui.home'])); return json(res, 200, { ok: r.ok && h.ok, stdout: '设备ID\t' + (p('ro.serialno') || s) + '\n型号\t' + p('ro.product.model') + '\nAndroid\t' + p('ro.build.version.release') + '\n版本\t' + p('ro.build.version.incremental') + '\n桌面版本\t' + (h.stdout.match(/versionName=([^\s]+)/)?.[1] || '未读取到') }); }
+  if (req.url === '/api/info') {
+    const r = await run(args(s, ['shell', 'getprop']));
+    const p = k => r.stdout.match(new RegExp('\\[' + k.replaceAll('.', '\\.') + '\\]: \\[(.*?)\\]'))?.[1] || '';
+    let launcherVersion = '';
+    for (const packageName of ['com.miui.home', 'com.mi.android.globallauncher']) {
+      const launcher = await run(args(s, ['shell', 'dumpsys', 'package', packageName]));
+      launcherVersion = launcher.stdout.match(/versionName=([^\s]+)/)?.[1] || '';
+      if (launcherVersion) break;
+    }
+    return json(res, 200, { ok: r.ok, stdout: '设备ID\t' + (p('ro.serialno') || s) + '\n型号\t' + p('ro.product.model') + '\nAndroid\t' + p('ro.build.version.release') + '\n版本\t' + p('ro.build.version.incremental') + '\n桌面版本\t' + (launcherVersion || '未读取到') });
+  }
   if (req.url === '/api/command') return json(res, 200, await run(args(s, String(b.command || '').replace(/^adb\s+/i, '').split(/\s+/))));
   if (req.url === '/api/text') return json(res, 200, await run(args(s, ['shell', 'input', 'text', String(b.text || '').replace(/ /g, '%s')])));
   if (req.url === '/api/fastboot') return json(res, 200, await run(args(s, ['reboot', 'bootloader'])));
@@ -159,7 +230,14 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST') return send(req, res);
     return json(res, 404, { ok: false, error: '未找到接口' });
-  } catch (e) { json(res, 400, { ok: false, error: e.message }); }
+  } catch (e) {
+    if (res.destroyed || res.writableEnded) return;
+    console.error('Request failed:', req.method, req.url, e);
+    json(res, 400, { ok: false, error: e.message });
+  }
 });
+server.on('error', error => console.error('HTTP server error:', error));
+process.on('uncaughtException', error => console.error('Uncaught exception:', error));
+process.on('unhandledRejection', error => console.error('Unhandled rejection:', error));
 server.listen(port, host, () => console.log('ADB/Video service: http://' + host + ':' + port));
 

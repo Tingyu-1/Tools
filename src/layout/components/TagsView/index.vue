@@ -241,6 +241,11 @@
 
       // 将最新的路由信息同步到 localStorage 中
       const routes = router.getRoutes();
+      cacheRoutes = cacheRoutes.filter((cacheRoute) => {
+        const route = routes.find((route) => route.path === cacheRoute.path);
+        return route && route.name !== PageEnum.ERROR_PAGE_NAME;
+      });
+      if (!cacheRoutes.length) cacheRoutes = [simpleRoute];
       cacheRoutes.forEach((cacheRoute) => {
         const route = routes.find((route) => route.path === cacheRoute.path);
         if (route) {

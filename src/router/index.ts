@@ -7,11 +7,15 @@ import type { IModuleType } from './types';
 
 const modules = import.meta.glob<IModuleType>('./modules/**/*.ts', { eager: true });
 
-const routeModuleList: RouteRecordRaw[] = Object.keys(modules).reduce((list, key) => {
-  const mod = modules[key].default ?? {};
-  const modList = Array.isArray(mod) ? [...mod] : [mod];
-  return [...list, ...modList];
-}, []);
+const enabledRouteModules = new Set(['./modules/dashboard.ts', './modules/tools.ts', './modules/setting.ts']);
+
+const routeModuleList: RouteRecordRaw[] = Object.keys(modules)
+  .filter((key) => enabledRouteModules.has(key))
+  .reduce((list, key) => {
+    const mod = modules[key].default ?? {};
+    const modList = Array.isArray(mod) ? [...mod] : [mod];
+    return [...list, ...modList];
+  }, []);
 
 function sortRoute(a, b) {
   return (a.meta?.sort ?? 0) - (b.meta?.sort ?? 0);

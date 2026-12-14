@@ -17,6 +17,19 @@ export interface AdbInfoResponse {
   error?: string;
 }
 
+export interface BackupFile {
+  name: string;
+  size: number;
+  modified: number;
+}
+
+export interface BackupListResponse {
+  ok: boolean;
+  folder?: string;
+  files?: BackupFile[];
+  error?: string;
+}
+
 export interface AdbSettings {
   adbPath: string;
   outputFolder: string;
@@ -63,7 +76,7 @@ export function getAdbInfo(serial: string) {
 }
 
 export function adbAction(path: string, body: Record<string, unknown>) {
-  return request<{ ok: boolean; stdout?: string; stderr?: string; error?: string; message?: string; url?: string; file?: string }>(path, {
+  return request<{ ok: boolean; stdout?: string; stderr?: string; error?: string; message?: string; url?: string; file?: string; remote?: string | { files?: { name: string; path: string }[] }; folder?: string; files?: BackupFile[] }>(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
